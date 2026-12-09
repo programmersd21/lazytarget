@@ -1,0 +1,13 @@
+# Rust
+/target
+**/*.rs.bk
+*.pdb
+
+# Editors
+*.swp
+*~
+.idea/
+.vscode/
+
+# OS
+.DS_Store
