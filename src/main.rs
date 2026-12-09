@@ -1,6 +1,7 @@
 mod config;
 mod err;
 mod scan;
+mod theme;
 // @@mods2@@
 
 use crate::config::Config;
@@ -11,7 +12,8 @@ use crossterm::{
         self, Event, KeyCode, KeyEventKind, KeyModifiers,
     },
 };
-use ratatui::widgets::Paragraph;
+use ratatui::style::Style;
+use ratatui::widgets::{Block, Paragraph};
 use std::time::Duration;
 
 fn main() {
@@ -52,7 +54,7 @@ fn run() -> Result<()> {
     let theme_name = cli_theme
         .or_else(|| cfg.theme.clone())
         .unwrap_or_else(|| "auto".to_string());
-    // @@theme@@
+    let mut theme = crate::theme::Theme::by_name(&theme_name, transparent);
     let cwd = std::env::current_dir()?;
     let mut targets = scan::discover(&cwd, &cfg);
     let mut terminal = ratatui::init();
@@ -75,7 +77,9 @@ fn run() -> Result<()> {
             if let Some(e) = &cfg.load_error {
                 text.push_str(&format!("\n\nconfig ignored: {}", e));
             }
-            f.render_widget(Paragraph::new(text), f.area());
+            let block = Block::default()
+                .style(Style::default().bg(theme.bg).fg(theme.fg));
+            f.render_widget(Paragraph::new(text).block(block), f.area());
         })?;
         if event::poll(Duration::from_millis(33))?
             && let Event::Key(key) = event::read()?
@@ -93,6 +97,9 @@ fn run() -> Result<()> {
                 KeyCode::Char('q') => break,
                 KeyCode::Char('r') => {
                     targets = scan::discover(&cwd, &cfg);
+                }
+                KeyCode::Char('T') => {
+                    theme = theme.next(transparent);
                 }
                 // @@key_arms@@
                 _ => {}
