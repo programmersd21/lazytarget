@@ -1,5 +1,6 @@
 mod config;
 mod err;
+mod scan;
 // @@mods2@@
 
 use crate::config::Config;
@@ -53,7 +54,7 @@ fn run() -> Result<()> {
         .unwrap_or_else(|| "auto".to_string());
     // @@theme@@
     let cwd = std::env::current_dir()?;
-    // @@prescan@@
+    let mut targets = scan::discover(&cwd, &cfg);
     let mut terminal = ratatui::init();
     // @@uistate@@
 
@@ -61,11 +62,16 @@ fn run() -> Result<()> {
         // @@dt@@
         // @@predraw@@
         terminal.draw(|f| {
-            // @@draw@@
             let mut text = format!(
-                "lazytarget\n\ntheme: {}\ntransparent: {}",
+                "lazytarget  theme: {}  transparent: {}\n",
                 theme_name, transparent
             );
+            if targets.is_empty() {
+                text.push_str("\nno targets found here.");
+            }
+            for t in &targets {
+                text.push_str(&format!("\n{}  {}  ({})", t.name, t.cmd, t.provider.label()));
+            }
             if let Some(e) = &cfg.load_error {
                 text.push_str(&format!("\n\nconfig ignored: {}", e));
             }
@@ -85,6 +91,9 @@ fn run() -> Result<()> {
             }
             match key.code {
                 KeyCode::Char('q') => break,
+                KeyCode::Char('r') => {
+                    targets = scan::discover(&cwd, &cfg);
+                }
                 // @@key_arms@@
                 _ => {}
             }
