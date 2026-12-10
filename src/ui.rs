@@ -1,5 +1,6 @@
 use crate::scan::{Provider, Target};
 use crate::theme::Theme;
+use crate::pty::PtySession;
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -12,6 +13,20 @@ use ratatui::{
     },
 };
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Targets,
+    Output,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LayoutRects {
+    pub targets: Rect,
+    pub output: Rect,
+    pub output_inner: Rect,
+}
 
 pub struct UiState {
     pub root_dir: PathBuf,
@@ -21,12 +36,16 @@ pub struct UiState {
     pub filtered: Vec<usize>,
     pub selected: usize,
     pub list_state: ListState,
+    pub focus: Focus,
     pub theme: Theme,
     pub transparent: bool,
     pub show_help: bool,
+    pub extra_args: String,
     pub filter_mode: bool,
     pub filter_query: String,
     pub status_msg: String,
+    pub active_name: Option<String>,
+    pub rects: LayoutRects,
 }
 
 impl UiState {
@@ -42,12 +61,16 @@ impl UiState {
             filtered,
             selected: 0,
             list_state,
+            focus: Focus::Targets,
             theme,
             transparent,
             show_help: false,
+            extra_args: String::new(),
             filter_mode: false,
             filter_query: String::new(),
             status_msg: String::from("ready"),
+            active_name: None,
+            rects: LayoutRects::default(),
         }
     }
 
@@ -108,7 +131,12 @@ impl UiState {
     }
 }
 
-pub fn render(f: &mut Frame, ui: &mut UiState) {
+pub fn render(
+    f: &mut Frame,
+    ui: &mut UiState,
+    pty: Option<&PtySession>,
+    last_parser: Option<&Arc<Mutex<vt100::Parser>>>,
+) -> Rect {
     let area = f.area();
     let root_bg = Block::default().style(Style::default().bg(ui.theme.bg).fg(ui.theme.fg));
     f.render_widget(root_bg, area);
@@ -131,13 +159,25 @@ pub fn render(f: &mut Frame, ui: &mut UiState) {
         ])
         .split(margin);
 
-    render_header(f, outer[0], ui);
-    render_targets(f, outer[1], ui);
-    render_footer(f, outer[2], ui);
+    render_header(f, outer[0], ui, pty);
 
-    if ui.show_help {
-        render_help_modal(f, area, ui);
-    }
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(35),
+            Constraint::Length(1),
+            Constraint::Min(20),
+        ])
+        .split(outer[1]);
+
+    ui.rects.targets = cols[0];
+    ui.rects.output = cols[2];
+    render_targets(f, cols[0], ui);
+    let output_inner = render_output(f, cols[2], ui, last_parser);
+    ui.rects.output_inner = output_inner;
+
+    render_footer(f, outer[2], ui);
+    output_inner
 }
 
 fn short_home(p: &Path) -> String {
@@ -152,7 +192,26 @@ fn short_home(p: &Path) -> String {
     p.display().to_string()
 }
 
-fn render_header(f: &mut Frame, area: Rect, ui: &UiState) {
+fn render_header(f: &mut Frame, area: Rect, ui: &UiState, pty: Option<&PtySession>) {
+    let status_span = if let Some(sess) = pty {
+        const SPIN: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+        let frame_idx = (sess.started_at.elapsed().as_millis() / 80) as usize % SPIN.len();
+        let name = ui.active_name.as_deref().unwrap_or("job");
+        Span::styled(
+            format!(
+                "{} running {} {:.1}s",
+                SPIN[frame_idx],
+                name,
+                sess.started_at.elapsed().as_secs_f32()
+            ),
+            Style::default()
+                .fg(ui.theme.warn)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::styled("idle", Style::default().fg(ui.theme.muted))
+    };
+
     let left_line = Line::from(vec![
         Span::styled(
             " lazytarget",
@@ -165,23 +224,20 @@ fn render_header(f: &mut Frame, area: Rect, ui: &UiState) {
             Style::default().fg(ui.theme.muted),
         ),
     ]);
+
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Min(10), Constraint::Length(40)])
         .split(area);
+
     f.render_widget(Paragraph::new(left_line), cols[0]);
     f.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            ui.status_msg.clone(),
-            Style::default().fg(ui.theme.muted),
-        )))
-        .alignment(ratatui::layout::Alignment::Right),
+        Paragraph::new(Line::from(status_span)).alignment(ratatui::layout::Alignment::Right),
         cols[1],
     );
 }
-
 fn render_targets(f: &mut Frame, area: Rect, ui: &mut UiState) {
-    let focused = true;
+    let focused = ui.focus == Focus::Targets;
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -303,6 +359,56 @@ fn render_targets(f: &mut Frame, area: Rect, ui: &mut UiState) {
     f.render_stateful_widget(list, area, &mut ui.list_state);
 }
 
+fn render_output(
+    f: &mut Frame,
+    area: Rect,
+    ui: &UiState,
+    last_parser: Option<&Arc<Mutex<vt100::Parser>>>,
+) -> Rect {
+    let focused = ui.focus == Focus::Output;
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .padding(Padding::new(1, 1, 0, 0))
+        .border_style(Style::default().fg(if focused {
+            ui.theme.accent
+        } else {
+            ui.theme.border
+        }))
+        .title(Span::styled(
+            " output ",
+            Style::default()
+                .fg(if focused {
+                    ui.theme.accent
+                } else {
+                    ui.theme.fg
+                })
+                .add_modifier(Modifier::BOLD),
+        ));
+
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    // last_parser intentionally outlives the session that made it, so a
+    // finished job's final screen stays frozen in this pane.
+    if let Some(parser_arc) = last_parser {
+        if let Ok(parser) = parser_arc.lock() {
+            let screen_widget = VtScreenWidget {
+                screen: parser.screen(),
+                theme: &ui.theme,
+            };
+            f.render_widget(screen_widget, inner);
+        }
+    } else {
+        let msg = Paragraph::new("no output yet. press enter to run.")
+            .style(Style::default().fg(ui.theme.muted))
+            .wrap(Wrap { trim: true });
+        f.render_widget(msg, inner);
+    }
+
+    inner
+}
+
 fn render_footer(f: &mut Frame, area: Rect, ui: &UiState) {
     if ui.filter_mode {
         let line = Line::from(vec![
@@ -335,18 +441,20 @@ fn render_footer(f: &mut Frame, area: Rect, ui: &UiState) {
         .split(area);
 
     let left = Line::from(vec![
+        keycap("enter"),
+        lbl("run"),
+        keycap("x"),
+        lbl("kill"),
         keycap("j/k"),
         lbl("move"),
         keycap("/"),
         lbl("filter"),
+        keycap("tab"),
+        lbl("pane"),
         keycap("T"),
         lbl("theme"),
-        keycap("r"),
-        lbl("rescan"),
         keycap("?"),
         lbl("help"),
-        keycap("q"),
-        lbl("quit"),
     ]);
 
     f.render_widget(Paragraph::new(left), cols[0]);
@@ -377,8 +485,11 @@ fn render_help_modal(f: &mut Frame, area: Rect, ui: &UiState) {
                 .add_modifier(Modifier::BOLD),
         ));
     let rows = [
-        ("j/k, up/down", "move selection"),
+        ("j/k, up/down", "move selection or scroll output"),
         ("/", "filter targets"),
+        ("enter", "run target in embedded pty"),
+        ("x", "send SIGHUP to running target"),
+        ("tab", "cycle focus (targets / output)"),
         ("T", "cycle theme"),
         ("r", "rescan targets"),
         ("q", "quit"),
@@ -420,3 +531,68 @@ fn centered_rect(pct_x: u16, pct_y: u16, r: Rect) -> Rect {
         .split(vert[1])[1]
 }
 
+struct VtScreenWidget<'a> {
+    screen: &'a vt100::Screen,
+    theme: &'a Theme,
+}
+
+// we draw cell-by-cell instead of handing ratatui a Paragraph because
+// vt100 cells carry their own fg/bg/attrs per cell. writing every cell
+// in the area (including blanks) also stops leftovers from the previous
+// frame peeking through, which otherwise happens in the worst way.
+impl<'a> Widget for VtScreenWidget<'a> {
+    fn render(self, area: Rect, buf: &mut Buffer) {
+        let (rows, cols) = self.screen.size();
+        let max_y = area.height.min(rows.get());
+        let max_x = area.width.min(cols.get());
+
+        for y in 0..max_y {
+            for x in 0..max_x {
+                let Some(cell) = self.screen.cell(y, x) else {
+                    continue;
+                };
+                let mut style = Style::default()
+                    .fg(vt_color(cell.fgcolor(), self.theme))
+                    .bg(vt_color(cell.bgcolor(), self.theme));
+                if cell.bold() {
+                    style = style.add_modifier(Modifier::BOLD);
+                }
+                if cell.italic() {
+                    style = style.add_modifier(Modifier::ITALIC);
+                }
+                if cell.underline() {
+                    style = style.add_modifier(Modifier::UNDERLINED);
+                }
+                if cell.inverse() {
+                    style = style.add_modifier(Modifier::REVERSED);
+                }
+                let sym = cell.contents();
+                let dst = &mut buf[(area.x + x, area.y + y)];
+                dst.set_symbol(if sym.is_empty() { " " } else { sym });
+                dst.set_style(style);
+            }
+        }
+    }
+}
+
+// normal and bright ansi colors collapse onto the same theme slot on
+// purpose. the default terminal palette looks muddy next to a themed
+// ui and tools like cargo lean on green/yellow/red being obvious. past
+// 15 we leave indexed colors alone; apps that asked for palette slot
+// 200 meant it, probably.
+fn vt_color(c: vt100::Color, theme: &Theme) -> Color {
+    match c {
+        vt100::Color::Default => Color::Reset,
+        vt100::Color::Idx(0) => theme.surface,
+        vt100::Color::Idx(1 | 9) => theme.err,
+        vt100::Color::Idx(2 | 10) => theme.ok,
+        vt100::Color::Idx(3 | 11) => theme.warn,
+        vt100::Color::Idx(4 | 12) => theme.accent,
+        vt100::Color::Idx(5 | 13) => theme.badge_just,
+        vt100::Color::Idx(6 | 14) => theme.badge_task,
+        vt100::Color::Idx(7 | 15) => theme.fg,
+        vt100::Color::Idx(8) => theme.muted,
+        vt100::Color::Idx(i) => Color::Indexed(i),
+        vt100::Color::Rgb(r, g, b) => Color::Rgb(r, g, b),
+    }
+}

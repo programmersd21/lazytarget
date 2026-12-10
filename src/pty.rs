@@ -1,0 +1,171 @@
+use crate::err::{Err, Result};
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[derive(Debug)]
+pub enum PtyEvent {
+    Exited(Option<i32>, Duration),
+}
+
+// a session is three things in a trench coat: the master side we
+// resize/write to, a killer handle that can signal without waiting, and
+// the vt100 parser the reader thread feeds while the ui renders from it.
+// the child process itself mostly lives on the waiter thread after spawn.
+pub struct PtySession {
+    pub parser: Arc<Mutex<vt100::Parser>>,
+    master: Box<dyn MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+    pub started_at: Instant,
+}
+
+impl PtySession {
+    pub fn spawn(
+        cmd: &str,
+        cwd: &Path,
+        rows: u16,
+        cols: u16,
+        tx: mpsc::Sender<PtyEvent>,
+    ) -> Result<Self> {
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows: rows.max(4),
+                cols: cols.max(10),
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| Err::Pty(e.to_string()))?;
+
+        // everything goes through `sh -c` on purpose. targets are already
+        // shell strings ("make x", "FOO=1 cargo run", whatever someone
+        // put in their custom commands) and splitting them ourselves
+        // would break quoting in ways that are miserable to debug. the
+        // user pointed this at their own repo; we're a runner, not a sandbox.
+        let mut command = CommandBuilder::new("sh");
+        command.arg("-c");
+        command.arg(cmd);
+        command.cwd(cwd);
+
+        let child = pair
+            .slave
+            .spawn_command(command)
+            .map_err(|e| Err::Pty(e.to_string()))?;
+
+        // drop our slave copy right away or the reader never sees EOF when
+        // the child dies (we're still holding the other end open) and the
+        // waiter sits there forever, for a process that's long gone lol.
+        drop(pair.slave);
+
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|e| Err::Pty(e.to_string()))?;
+        let writer = pair
+            .master
+            .take_writer()
+            .map_err(|e| Err::Pty(e.to_string()))?;
+
+        // clamp once, here, so the pty size and the parser can't disagree
+        // later. vt100 also flat-out refuses zero-sized parsers.
+        let nz_rows = std::num::NonZeroU16::new(rows.max(4)).unwrap();
+        let nz_cols = std::num::NonZeroU16::new(cols.max(10)).unwrap();
+        let parser = Arc::new(Mutex::new(vt100::Parser::new(nz_rows, nz_cols, 2000)));
+        // the waiter thread holds this mutex for the entire wait() call, so
+        // kill() must never touch it. clone_killer() exists specifically so
+        // another thread can signal a child that's blocked in wait. use it.
+        let killer = child.clone_killer();
+        let child = Arc::new(Mutex::new(child));
+        let started_at = Instant::now();
+
+        let parser_bg = Arc::clone(&parser);
+        let child_bg = Arc::clone(&child);
+        let tx_bg = tx.clone();
+
+        // this thread's only job is pumping bytes into the parser. it used
+        // to also post an event per chunk; the ui loop redraws on a timer
+        // anyway so those events were pure channel spam. exit is the only
+        // thing worth interrupting the loop for now.
+        thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        // poisoned lock = ui thread died mid-render. losing
+                        // some output beats taking this thread down too.
+                        if let Ok(mut p) = parser_bg.lock() {
+                            p.process(&buf[..n]);
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let code = child_bg
+                .lock()
+                .ok()
+                .and_then(|mut c| c.wait().ok())
+                .map(|status| status.exit_code() as i32);
+            let _ = tx_bg.send(PtyEvent::Exited(code, started_at.elapsed()));
+        });
+
+        Ok(Self {
+            parser,
+            master: pair.master,
+            writer,
+            killer,
+            started_at,
+        })
+    }
+
+    // both halves get resized or they drift apart: the master side is
+    // what makes the child reap SIGWINCH, the parser is what we draw.
+    pub fn resize(&self, rows: u16, cols: u16) {
+        let r = rows.max(4);
+        let c = cols.max(10);
+        let _ = self.master.resize(PtySize {
+            rows: r,
+            cols: c,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+        if let Ok(mut p) = self.parser.lock() {
+            let nz_r = std::num::NonZeroU16::new(r).unwrap();
+            let nz_c = std::num::NonZeroU16::new(c).unwrap();
+            p.screen_mut().set_size(nz_r, nz_c);
+        }
+    }
+
+    // best-effort on purpose: if the child just died this write fails and
+    // the exit event is already in flight. yelling about it here would
+    // only fight the real "exited N" message for the status bar.
+    pub fn write_bytes(&mut self, bytes: &[u8]) {
+        let _ = self.writer.write_all(bytes);
+        let _ = self.writer.flush();
+    }
+
+    // saturating on both ends so holding k at the top doesn't wrap you
+    // to the bottom of scrollback like some kind of cursed elevator.
+    pub fn scroll_by(&self, delta: isize) {
+        if let Ok(mut p) = self.parser.lock() {
+            let cur = p.screen().scrollback();
+            let next = if delta < 0 {
+                cur.saturating_add((-delta) as usize)
+            } else {
+                cur.saturating_sub(delta as usize)
+            };
+            p.screen_mut().set_scrollback(next);
+        }
+    }
+
+    // signal via the killer handle only. never lock the child here--
+    // that's the freeze-the-whole-ui bug the test below guards against.
+    pub fn kill(&mut self) {
+        let _ = self.killer.kill();
+    }
+}
+

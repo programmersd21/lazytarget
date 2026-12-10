@@ -3,11 +3,16 @@ mod err;
 mod scan;
 mod theme;
 mod ui;
+mod pty;
 // @@mods2@@
 
 use crate::config::Config;
 use crate::err::Result;
 use crate::ui::UiState;
+use crate::pty::{PtyEvent, PtySession};
+use crate::ui::Focus;
+use ratatui::layout::Rect;
+use std::sync::{Arc, Mutex, mpsc};
 // @@imports@@
 use crossterm::{
     event::{
@@ -62,20 +67,39 @@ fn run() -> Result<()> {
     if let Some(e) = &cfg.load_error {
         ui.status_msg = format!("config ignored: {}", e);
     }
-    // @@state@@
+    let (pty_tx, pty_rx) = mpsc::channel::<PtyEvent>();
+    let mut pty_sess: Option<PtySession> = None;
+    let mut last_parser: Option<Arc<Mutex<vt100::Parser>>> = None;
+    let mut output_rect = Rect::new(0, 0, 80, 24);
+    // @@state2@@
 
     loop {
         // @@dt@@
-        // @@predraw@@
+        while let Ok(PtyEvent::Exited(code, elapsed)) = pty_rx.try_recv() {
+            ui.status_msg = match code {
+                Some(0) => format!("exited 0 in {:.2}s.", elapsed.as_secs_f32()),
+                Some(c) => format!("exited {}.", c),
+                None => "process vanished.".to_string(),
+            };
+            pty_sess = None;
+        }
+        // @@matugen_drain@@
+        // @@watch_drain@@
         terminal.draw(|f| {
-            ui::render(f, &mut ui);
+            output_rect = ui::render(f, &mut ui, pty_sess.as_ref(), last_parser.as_ref());
         })?;
-        if event::poll(Duration::from_millis(33))?
-            && let Event::Key(key) = event::read()?
-        {
-            if key.kind != KeyEventKind::Press {
-                continue;
+        if !event::poll(Duration::from_millis(33))? {
+            continue;
+        }
+        let ev = event::read()?;
+        match ev {
+            Event::Resize(_, _) => {
+                if let Some(sess) = &pty_sess {
+                    sess.resize(output_rect.height, output_rect.width);
+                }
             }
+            // @@mouse@@
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
             if ui.show_help {
                 if matches!(
                     key.code,
@@ -106,6 +130,12 @@ fn run() -> Result<()> {
             if key.modifiers.contains(KeyModifiers::CONTROL)
                 && key.code == KeyCode::Char('c')
             {
+                if ui.focus == Focus::Output
+                    && let Some(sess) = pty_sess.as_mut()
+                {
+                    sess.write_bytes(&[3]);
+                    continue;
+                }
                 break;
             }
             match key.code {
@@ -120,13 +150,89 @@ fn run() -> Result<()> {
                 }
                 KeyCode::Char('?') => ui.show_help = true,
                 KeyCode::Char('/') => ui.filter_mode = true,
-                KeyCode::Char('j') | KeyCode::Down => ui.move_sel(1),
-                KeyCode::Char('k') | KeyCode::Up => ui.move_sel(-1),
+                KeyCode::Char('j') | KeyCode::Down => match ui.focus {
+                    Focus::Output => {
+                        if let Some(sess) = &pty_sess {
+                            sess.scroll_by(3);
+                        }
+                    }
+                    Focus::Targets => ui.move_sel(1),
+                },
+                KeyCode::Char('k') | KeyCode::Up => match ui.focus {
+                    Focus::Output => {
+                        if let Some(sess) = &pty_sess {
+                            sess.scroll_by(-3);
+                        }
+                    }
+                    Focus::Targets => ui.move_sel(-1),
+                },
+                KeyCode::Tab => {
+                    ui.focus = match ui.focus {
+                        Focus::Targets => Focus::Output,
+                        Focus::Output => Focus::Targets,
+                    };
+                }
+                KeyCode::Enter => {
+                    spawn_selected(
+                        &mut ui,
+                        &mut pty_sess,
+                        &mut last_parser,
+                        output_rect,
+                        &pty_tx,
+                    );
+                }
+                KeyCode::Char('x') => {
+                    if let Some(sess) = pty_sess.as_mut() {
+                        sess.kill();
+                        ui.status_msg = "sent SIGHUP.".to_string();
+                    }
+                }
                 // @@key_arms@@
                 _ => {}
             }
+            }
+            _ => {}
         }
     }
+    if let Some(mut sess) = pty_sess {
+        sess.kill();
+    }
+    // @@teardown2@@
     ratatui::restore();
     Ok(())
+}
+
+// one pty at a time: running a new target kills the old one first.
+fn spawn_selected(
+    ui: &mut UiState,
+    pty_sess: &mut Option<PtySession>,
+    last_parser: &mut Option<Arc<Mutex<vt100::Parser>>>,
+    output_rect: Rect,
+    pty_tx: &mpsc::Sender<PtyEvent>,
+) {
+    let Some(t) = ui.current_target().cloned() else {
+        return;
+    };
+    if let Some(mut old) = pty_sess.take() {
+        old.kill();
+    }
+    let cmd = t.resolved_cmd(&ui.extra_args);
+    match PtySession::spawn(
+        &cmd,
+        &t.cwd,
+        output_rect.height,
+        output_rect.width,
+        pty_tx.clone(),
+    ) {
+        Ok(sess) => {
+            ui.active_name = Some(t.name.clone());
+            *last_parser = Some(Arc::clone(&sess.parser));
+            *pty_sess = Some(sess);
+            ui.status_msg = format!("running: {}", cmd);
+        }
+        Err(e) => {
+            ui.active_name = None;
+            ui.status_msg = e.to_string();
+        }
+    }
 }
