@@ -2,18 +2,18 @@ mod config;
 mod err;
 mod scan;
 mod theme;
+mod ui;
 // @@mods2@@
 
 use crate::config::Config;
 use crate::err::Result;
+use crate::ui::UiState;
 // @@imports@@
 use crossterm::{
     event::{
         self, Event, KeyCode, KeyEventKind, KeyModifiers,
     },
 };
-use ratatui::style::Style;
-use ratatui::widgets::{Block, Paragraph};
 use std::time::Duration;
 
 fn main() {
@@ -58,28 +58,17 @@ fn run() -> Result<()> {
     let cwd = std::env::current_dir()?;
     let mut targets = scan::discover(&cwd, &cfg);
     let mut terminal = ratatui::init();
-    // @@uistate@@
+    let mut ui = UiState::new(cwd.clone(), targets, theme, transparent);
+    if let Some(e) = &cfg.load_error {
+        ui.status_msg = format!("config ignored: {}", e);
+    }
+    // @@state@@
 
     loop {
         // @@dt@@
         // @@predraw@@
         terminal.draw(|f| {
-            let mut text = format!(
-                "lazytarget  theme: {}  transparent: {}\n",
-                theme_name, transparent
-            );
-            if targets.is_empty() {
-                text.push_str("\nno targets found here.");
-            }
-            for t in &targets {
-                text.push_str(&format!("\n{}  {}  ({})", t.name, t.cmd, t.provider.label()));
-            }
-            if let Some(e) = &cfg.load_error {
-                text.push_str(&format!("\n\nconfig ignored: {}", e));
-            }
-            let block = Block::default()
-                .style(Style::default().bg(theme.bg).fg(theme.fg));
-            f.render_widget(Paragraph::new(text).block(block), f.area());
+            ui::render(f, &mut ui);
         })?;
         if event::poll(Duration::from_millis(33))?
             && let Event::Key(key) = event::read()?
@@ -87,7 +76,33 @@ fn run() -> Result<()> {
             if key.kind != KeyEventKind::Press {
                 continue;
             }
-            // @@prekeys@@
+            if ui.show_help {
+                if matches!(
+                    key.code,
+                    KeyCode::Char('?') | KeyCode::Esc | KeyCode::Char('q')
+                ) {
+                    ui.show_help = false;
+                }
+                continue;
+            }
+            if ui.filter_mode {
+                match key.code {
+                    KeyCode::Enter | KeyCode::Esc => {
+                        ui.filter_mode = false;
+                    }
+                    KeyCode::Backspace => {
+                        ui.filter_query.pop();
+                        ui.apply_filter();
+                    }
+                    KeyCode::Char(c) => {
+                        ui.filter_query.push(c);
+                        ui.apply_filter();
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            // @@prekeys2@@
             if key.modifiers.contains(KeyModifiers::CONTROL)
                 && key.code == KeyCode::Char('c')
             {
@@ -96,11 +111,17 @@ fn run() -> Result<()> {
             match key.code {
                 KeyCode::Char('q') => break,
                 KeyCode::Char('r') => {
-                    targets = scan::discover(&cwd, &cfg);
+                    ui.set_targets(scan::discover(&cwd, &cfg));
+                    ui.status_msg = format!("found {} targets.", ui.all_targets.len());
                 }
                 KeyCode::Char('T') => {
-                    theme = theme.next(transparent);
+                    ui.theme = ui.theme.next(ui.transparent);
+                    ui.status_msg = format!("theme: {}", ui.theme.name);
                 }
+                KeyCode::Char('?') => ui.show_help = true,
+                KeyCode::Char('/') => ui.filter_mode = true,
+                KeyCode::Char('j') | KeyCode::Down => ui.move_sel(1),
+                KeyCode::Char('k') | KeyCode::Up => ui.move_sel(-1),
                 // @@key_arms@@
                 _ => {}
             }
