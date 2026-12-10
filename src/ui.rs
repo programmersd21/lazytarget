@@ -242,6 +242,10 @@ fn render_targets(f: &mut Frame, area: Rect, ui: &mut UiState) {
             let badge_color = match t.provider {
                 Provider::Make => ui.theme.warn,
                 Provider::Just => ui.theme.badge_just,
+                Provider::Pkg => ui.theme.ok,
+                Provider::Cargo => ui.theme.err,
+                Provider::Task => ui.theme.badge_task,
+                Provider::Custom => ui.theme.accent,
             };
 
             // selected styling lives on the spans (see the list below),
