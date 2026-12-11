@@ -4,7 +4,7 @@ use crate::pty::PtySession;
 use ratatui::{
     Frame,
     buffer::Buffer,
-    layout::{Constraint, Direction, Layout, Rect},
+    layout::{Constraint, Direction, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{
@@ -14,19 +14,46 @@ use ratatui::{
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Targets,
+    History,
     Output,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorTab {
+    Recipe,
+    Graph,
+}
+
+#[derive(Debug, Clone)]
+pub struct HistoryEntry {
+    pub name: String,
+    pub code: Option<i32>,
+    pub elapsed: Duration,
+}
+
+
+// these rects are written during render and read back by the mouse
+// handler on the next frame. that's the entire synchronization story
+// and it works because rendering and input both happen on this one
+// thread. don't add threads touching this without rethinking it.
 #[derive(Debug, Clone, Default)]
 pub struct LayoutRects {
     pub targets: Rect,
+    pub targets_inner: Rect,
+    pub inspector: Rect,
+    pub history: Rect,
+    pub history_inner: Rect,
+    pub tab_recipe: Rect,
+    pub tab_graph: Rect,
     pub output: Rect,
     pub output_inner: Rect,
 }
+
 
 pub struct UiState {
     pub root_dir: PathBuf,
@@ -37,6 +64,10 @@ pub struct UiState {
     pub selected: usize,
     pub list_state: ListState,
     pub focus: Focus,
+    pub inspector_tab: InspectorTab,
+    pub history: Vec<HistoryEntry>,
+    pub history_selected: usize,
+    pub history_state: ListState,
     pub theme: Theme,
     pub transparent: bool,
     pub show_help: bool,
@@ -46,6 +77,7 @@ pub struct UiState {
     pub status_msg: String,
     pub active_name: Option<String>,
     pub rects: LayoutRects,
+    pub last_click: Option<(Instant, usize)>,
 }
 
 impl UiState {
@@ -62,6 +94,10 @@ impl UiState {
             selected: 0,
             list_state,
             focus: Focus::Targets,
+            inspector_tab: InspectorTab::Recipe,
+            history: Vec::new(),
+            history_selected: 0,
+            history_state: ListState::default(),
             theme,
             transparent,
             show_help: false,
@@ -71,6 +107,7 @@ impl UiState {
             status_msg: String::from("ready"),
             active_name: None,
             rects: LayoutRects::default(),
+            last_click: None,
         }
     }
 
@@ -129,6 +166,23 @@ impl UiState {
             self.list_state.select(Some(row));
         }
     }
+
+    pub fn move_history(&mut self, delta: isize) {
+        if self.history.is_empty() {
+            return;
+        }
+        let len = self.history.len() as isize;
+        let next = (self.history_selected as isize + delta).clamp(0, len - 1) as usize;
+        self.history_selected = next;
+        self.history_state.select(Some(next));
+    }
+
+    pub fn select_history_row(&mut self, row: usize) {
+        if row < self.history.len() {
+            self.history_selected = row;
+            self.history_state.select(Some(row));
+        }
+    }
 }
 
 pub fn render(
@@ -170,13 +224,48 @@ pub fn render(
         ])
         .split(outer[1]);
 
-    ui.rects.targets = cols[0];
+    let left = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage(52),
+            Constraint::Percentage(24),
+            Constraint::Percentage(24),
+        ])
+        .split(cols[0]);
+
+    ui.rects.targets = left[0];
+    ui.rects.inspector = left[1];
+    ui.rects.history = left[2];
     ui.rects.output = cols[2];
-    render_targets(f, cols[0], ui);
+
+    render_targets(f, left[0], ui);
+    render_inspector(f, left[1], ui);
+    render_history(f, left[2], ui);
     let output_inner = render_output(f, cols[2], ui, last_parser);
     ui.rects.output_inner = output_inner;
 
     render_footer(f, outer[2], ui);
+
+    if ui.show_help {
+        render_help_modal(f, area, ui);
+    } else if ui.filter_mode {
+        f.set_cursor_position(Position::new(
+            outer[2].x + 2 + ui.filter_query.chars().count() as u16,
+            outer[2].y,
+        ));
+    } else if ui.focus == Focus::Output
+        && let Some(sess) = pty
+        && let Ok(parser) = sess.parser.lock()
+    {
+        let screen = parser.screen();
+        if !screen.hide_cursor() {
+            let (cy, cx) = screen.cursor_position();
+            if cy < output_inner.height && cx < output_inner.width {
+                f.set_cursor_position(Position::new(output_inner.x + cx, output_inner.y + cy));
+            }
+        }
+    }
+
     output_inner
 }
 
@@ -258,6 +347,7 @@ fn render_targets(f: &mut Frame, area: Rect, ui: &mut UiState) {
                 .add_modifier(Modifier::BOLD),
         ));
 
+    ui.rects.targets_inner = block.inner(area);
 
     if ui.filtered.is_empty() {
         let msg = if ui.all_targets.is_empty() {
@@ -359,6 +449,196 @@ fn render_targets(f: &mut Frame, area: Rect, ui: &mut UiState) {
     f.render_stateful_widget(list, area, &mut ui.list_state);
 }
 
+fn render_inspector(f: &mut Frame, area: Rect, ui: &mut UiState) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .padding(Padding::new(1, 1, 0, 0))
+        .border_style(Style::default().fg(ui.theme.border))
+        .title(Line::from(vec![
+            Span::styled(
+                " recipe ",
+                Style::default()
+                    .fg(if ui.inspector_tab == InspectorTab::Recipe {
+                        ui.theme.accent
+                    } else {
+                        ui.theme.muted
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("|", Style::default().fg(ui.theme.muted)),
+            Span::styled(
+                " graph ",
+                Style::default()
+                    .fg(if ui.inspector_tab == InspectorTab::Graph {
+                        ui.theme.accent
+                    } else {
+                        ui.theme.muted
+                    })
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+
+    // hardcoded tab hitboxes because the title text above is fixed
+    // width (" recipe | graph "). change the title copy and you must
+    // change these too, or clicks land on the wrong tab. silently.
+    ui.rects.tab_recipe = Rect::new(area.x + 1, area.y, 8, 1);
+    ui.rects.tab_graph = Rect::new(area.x + 10, area.y, 7, 1);
+
+    let Some(t) = ui.current_target() else {
+        f.render_widget(Paragraph::new("no target selected.").block(block), area);
+        return;
+    };
+
+    let rel_file = t
+        .file
+        .strip_prefix(&ui.root_dir)
+        .map(|p| format!("./{}", p.display()))
+        .unwrap_or_else(|_| t.file.display().to_string());
+
+    match ui.inspector_tab {
+        InspectorTab::Recipe => {
+            let resolved = t.resolved_cmd(&ui.extra_args);
+            let mut lines = vec![
+                Line::from(vec![
+                    Span::styled("cmd   ", Style::default().fg(ui.theme.muted)),
+                    Span::styled(resolved, Style::default().fg(ui.theme.ok)),
+                ]),
+                Line::from(vec![
+                    Span::styled("file  ", Style::default().fg(ui.theme.muted)),
+                    Span::styled(
+                        format!("{}:{}", rel_file, t.line),
+                        Style::default().fg(ui.theme.fg),
+                    ),
+                ]),
+                Line::raw(""),
+            ];
+            for l in t.recipe.lines() {
+                lines.push(Line::from(Span::styled(
+                    l.to_string(),
+                    Style::default().fg(ui.theme.muted),
+                )));
+            }
+            f.render_widget(
+                Paragraph::new(lines)
+                    .wrap(Wrap { trim: false })
+                    .block(block),
+                area,
+            );
+        }
+        InspectorTab::Graph => {
+            let lines = vec![
+                Line::from(vec![
+                    Span::styled(t.provider.label(), Style::default().fg(ui.theme.muted)),
+                    Span::styled(" -> ", Style::default().fg(ui.theme.muted)),
+                    Span::styled(
+                        t.name.clone(),
+                        Style::default()
+                            .fg(ui.theme.accent)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]),
+                Line::from(Span::styled(
+                    format!("cwd: {}", short_home(&t.cwd)),
+                    Style::default().fg(ui.theme.muted),
+                )),
+            ];
+            f.render_widget(Paragraph::new(lines).block(block), area);
+        }
+    }
+}
+
+fn render_history(f: &mut Frame, area: Rect, ui: &mut UiState) {
+    let focused = ui.focus == Focus::History;
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .padding(Padding::new(1, 1, 0, 0))
+        .border_style(Style::default().fg(if focused {
+            ui.theme.accent
+        } else {
+            ui.theme.border
+        }))
+        .title(Span::styled(
+            " history ",
+            Style::default()
+                .fg(if focused {
+                    ui.theme.accent
+                } else {
+                    ui.theme.badge_just
+                })
+                .add_modifier(Modifier::BOLD),
+        ));
+
+    ui.rects.history_inner = block.inner(area);
+
+    if ui.history.is_empty() {
+        let p = Paragraph::new("no runs yet.")
+            .style(Style::default().fg(ui.theme.muted))
+            .block(block);
+        f.render_widget(p, area);
+        return;
+    }
+
+    // stored oldest-first, drawn newest-first: the run that just
+    // finished is the one you care about, not the one from 20 runs ago.
+    // note history_selected is a *display* row here (0 = top = newest)
+    // even though storage order is the other way round. "fixing" it to
+    // match storage order will break the highlight in a subtle way.
+    let items: Vec<ListItem> = ui
+        .history
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(row_idx, h)| {
+            let (sym, col) = match h.code {
+                Some(0) => ("✓", ui.theme.ok),
+                Some(_) => ("✗", ui.theme.err),
+                None => ("●", ui.theme.warn),
+            };
+            // same deal as the targets list: selected bg on the spans,
+            // not a full-width highlight_style strip.
+            let is_sel = row_idx == ui.history_selected;
+            let sym_bg = if is_sel {
+                Style::default().bg(ui.theme.surface_hi)
+            } else {
+                Style::default()
+            };
+            let name_style = if is_sel {
+                Style::default()
+                    .fg(ui.theme.accent)
+                    .bg(ui.theme.surface_hi)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(ui.theme.fg)
+            };
+            let elapsed_style = if is_sel {
+                Style::default()
+                    .fg(ui.theme.warn)
+                    .bg(ui.theme.surface_hi)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(ui.theme.warn)
+            };
+            ListItem::new(Line::from(vec![
+                Span::styled(
+                    format!("{} ", sym),
+                    Style::default()
+                        .fg(col)
+                        .add_modifier(Modifier::BOLD)
+                        .patch(sym_bg),
+                ),
+                Span::styled(h.name.clone(), name_style),
+                Span::styled(format!(" {:.2}s", h.elapsed.as_secs_f32()), elapsed_style),
+            ]))
+        })
+        .collect();
+
+    let list = List::new(items).block(block);
+
+    f.render_stateful_widget(list, area, &mut ui.history_state);
+}
+
 fn render_output(
     f: &mut Frame,
     area: Rect,
@@ -366,6 +646,15 @@ fn render_output(
     last_parser: Option<&Arc<Mutex<vt100::Parser>>>,
 ) -> Rect {
     let focused = ui.focus == Focus::Output;
+    let last_stat = ui
+        .history
+        .last()
+        .map(|h| {
+            let tag = if h.code == Some(0) { "ok" } else { "err" };
+            format!("{} {} {:.2}s", tag, h.name, h.elapsed.as_secs_f32())
+        })
+        .unwrap_or_default();
+
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -384,13 +673,25 @@ fn render_output(
                     ui.theme.fg
                 })
                 .add_modifier(Modifier::BOLD),
-        ));
+        ))
+        .title_top(
+            Line::from(Span::styled(
+                if last_stat.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {} ", last_stat)
+                },
+                Style::default().fg(ui.theme.ok),
+            ))
+            .right_aligned(),
+        );
 
     let inner = block.inner(area);
     f.render_widget(block, area);
 
-    // last_parser intentionally outlives the session that made it, so a
-    // finished job's final screen stays frozen in this pane.
+    // last_parser intentionally outlives the session that made it.
+    // when a job exits we want its final screen frozen in this pane,
+    // not replaced by "no output yet". main only swaps it on next spawn.
     if let Some(parser_arc) = last_parser {
         if let Ok(parser) = parser_arc.lock() {
             let screen_widget = VtScreenWidget {
@@ -400,7 +701,7 @@ fn render_output(
             f.render_widget(screen_widget, inner);
         }
     } else {
-        let msg = Paragraph::new("no output yet. press enter to run.")
+        let msg = Paragraph::new("no output yet. press enter to run, or I for interactive tty.")
             .style(Style::default().fg(ui.theme.muted))
             .wrap(Wrap { trim: true });
         f.render_widget(msg, inner);
@@ -445,14 +746,16 @@ fn render_footer(f: &mut Frame, area: Rect, ui: &UiState) {
         lbl("run"),
         keycap("x"),
         lbl("kill"),
-        keycap("j/k"),
-        lbl("move"),
-        keycap("/"),
-        lbl("filter"),
         keycap("tab"),
         lbl("pane"),
+        keycap("1/2"),
+        lbl("tab"),
+        keycap("/"),
+        lbl("filter"),
         keycap("T"),
         lbl("theme"),
+        keycap("r"),
+        lbl("rescan"),
         keycap("?"),
         lbl("help"),
     ]);
@@ -489,7 +792,8 @@ fn render_help_modal(f: &mut Frame, area: Rect, ui: &UiState) {
         ("/", "filter targets"),
         ("enter", "run target in embedded pty"),
         ("x", "send SIGHUP to running target"),
-        ("tab", "cycle focus (targets / output)"),
+        ("tab", "cycle focus (targets / history / output)"),
+        ("1 / 2", "switch inspector tab (recipe / graph)"),
         ("T", "cycle theme"),
         ("r", "rescan targets"),
         ("q", "quit"),

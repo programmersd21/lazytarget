@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::err::Result;
 use crate::ui::UiState;
 use crate::pty::{PtyEvent, PtySession};
-use crate::ui::Focus;
+use crate::ui::{Focus, InspectorTab};
 use ratatui::layout::Rect;
 use std::sync::{Arc, Mutex, mpsc};
 // @@imports@@
@@ -63,6 +63,10 @@ fn run() -> Result<()> {
     let cwd = std::env::current_dir()?;
     let mut targets = scan::discover(&cwd, &cfg);
     let mut terminal = ratatui::init();
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        crossterm::event::EnableMouseCapture
+    );
     let mut ui = UiState::new(cwd.clone(), targets, theme, transparent);
     if let Some(e) = &cfg.load_error {
         ui.status_msg = format!("config ignored: {}", e);
@@ -79,6 +83,14 @@ fn run() -> Result<()> {
             if pty_sess.as_ref().map(|s| s.id) != Some(id) {
                 continue;
             }
+            let name = ui.active_name.take().unwrap_or_else(|| "job".to_string());
+            ui.history.push(crate::ui::HistoryEntry {
+                name,
+                code,
+                elapsed,
+            });
+            ui.history_selected = 0;
+            ui.history_state.select(Some(0));
             ui.status_msg = match code {
                 Some(0) => format!("exited 0 in {:.2}s.", elapsed.as_secs_f32()),
                 Some(c) => format!("exited {}.", c),
@@ -101,7 +113,80 @@ fn run() -> Result<()> {
                     sess.resize(output_rect.height, output_rect.width);
                 }
             }
-            // @@mouse@@
+            Event::Mouse(m) => {
+                let pos = ratatui::layout::Position::new(m.column, m.row);
+                match m.kind {
+                    crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
+                        if ui.rects.tab_recipe.contains(pos) {
+                            ui.inspector_tab = InspectorTab::Recipe;
+                        } else if ui.rects.tab_graph.contains(pos) {
+                            ui.inspector_tab = InspectorTab::Graph;
+                        } else if ui.rects.targets.contains(pos) {
+                            ui.focus = Focus::Targets;
+                            if ui.rects.targets_inner.contains(pos) {
+                                let row_in_view = (pos.y - ui.rects.targets_inner.y) as usize;
+                                let clicked = ui.list_state.offset() + row_in_view;
+                                if clicked < ui.filtered.len() {
+                                    let is_double = ui
+                                        .last_click
+                                        .map(|(t, r)| {
+                                            r == clicked
+                                                && t.elapsed() < Duration::from_millis(400)
+                                        })
+                                        .unwrap_or(false);
+                                    ui.select_row(clicked);
+                                    if is_double {
+                                        ui.last_click = None;
+                                        spawn_selected(
+                                            &mut ui,
+                                            &mut pty_sess,
+                                            &mut last_parser,
+                                            output_rect,
+                                            &pty_tx,
+                                        );
+                                    } else {
+                                        ui.last_click = Some((std::time::Instant::now(), clicked));
+                                    }
+                                }
+                            }
+                        } else if ui.rects.history.contains(pos) {
+                            ui.focus = Focus::History;
+                            if ui.rects.history_inner.contains(pos) {
+                                let row_in_view = (pos.y - ui.rects.history_inner.y) as usize;
+                                let clicked = ui.history_state.offset() + row_in_view;
+                                if clicked < ui.history.len() {
+                                    ui.select_history_row(clicked);
+                                }
+                            }
+                        } else if ui.rects.output.contains(pos) {
+                            ui.focus = Focus::Output;
+                        }
+                    }
+                    crossterm::event::MouseEventKind::ScrollUp => {
+                        if ui.rects.output.contains(pos) {
+                            if let Some(sess) = &pty_sess {
+                                sess.scroll_by(-3);
+                            }
+                        } else if ui.rects.history.contains(pos) {
+                            ui.move_history(-1);
+                        } else if ui.rects.targets.contains(pos) {
+                            ui.move_sel(-1);
+                        }
+                    }
+                    crossterm::event::MouseEventKind::ScrollDown => {
+                        if ui.rects.output.contains(pos) {
+                            if let Some(sess) = &pty_sess {
+                                sess.scroll_by(3);
+                            }
+                        } else if ui.rects.history.contains(pos) {
+                            ui.move_history(1);
+                        } else if ui.rects.targets.contains(pos) {
+                            ui.move_sel(1);
+                        }
+                    }
+                    _ => {}
+                }
+            }
             Event::Key(key) if key.kind == KeyEventKind::Press => {
             if ui.show_help {
                 if matches!(
@@ -159,6 +244,7 @@ fn run() -> Result<()> {
                             sess.scroll_by(3);
                         }
                     }
+                    Focus::History => ui.move_history(1),
                     Focus::Targets => ui.move_sel(1),
                 },
                 KeyCode::Char('k') | KeyCode::Up => match ui.focus {
@@ -167,11 +253,13 @@ fn run() -> Result<()> {
                             sess.scroll_by(-3);
                         }
                     }
+                    Focus::History => ui.move_history(-1),
                     Focus::Targets => ui.move_sel(-1),
                 },
                 KeyCode::Tab => {
                     ui.focus = match ui.focus {
-                        Focus::Targets => Focus::Output,
+                        Focus::Targets => Focus::History,
+                        Focus::History => Focus::Output,
                         Focus::Output => Focus::Targets,
                     };
                 }
@@ -190,6 +278,8 @@ fn run() -> Result<()> {
                         ui.status_msg = "sent SIGHUP.".to_string();
                     }
                 }
+                KeyCode::Char('1') => ui.inspector_tab = InspectorTab::Recipe,
+                KeyCode::Char('2') => ui.inspector_tab = InspectorTab::Graph,
                 // @@key_arms@@
                 _ => {}
             }
@@ -200,7 +290,10 @@ fn run() -> Result<()> {
     if let Some(mut sess) = pty_sess {
         sess.kill();
     }
-    // @@teardown2@@
+    let _ = crossterm::execute!(
+        std::io::stdout(),
+        crossterm::event::DisableMouseCapture
+    );
     ratatui::restore();
     Ok(())
 }
