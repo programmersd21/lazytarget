@@ -2,20 +2,29 @@ use crate::err::{Err, Result};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::io::{Read, Write};
 use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 #[derive(Debug)]
 pub enum PtyEvent {
-    Exited(Option<i32>, Duration),
+    Exited(u64, Option<i32>, Duration),
 }
+
+// ids exist because exits are async: kill A, start B, and A's exit event
+// can land after B is already the active session. without an id we'd
+// happily record B as "exited 137" while it's still running. ask me how
+// i know. (i still don't want to talk about it)
+static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 // a session is three things in a trench coat: the master side we
 // resize/write to, a killer handle that can signal without waiting, and
 // the vt100 parser the reader thread feeds while the ui renders from it.
 // the child process itself mostly lives on the waiter thread after spawn.
 pub struct PtySession {
+    pub id: u64,
     pub parser: Arc<Mutex<vt100::Parser>>,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
@@ -81,6 +90,7 @@ impl PtySession {
         let killer = child.clone_killer();
         let child = Arc::new(Mutex::new(child));
         let started_at = Instant::now();
+        let id = NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed);
 
         let parser_bg = Arc::clone(&parser);
         let child_bg = Arc::clone(&child);
@@ -110,10 +120,11 @@ impl PtySession {
                 .ok()
                 .and_then(|mut c| c.wait().ok())
                 .map(|status| status.exit_code() as i32);
-            let _ = tx_bg.send(PtyEvent::Exited(code, started_at.elapsed()));
+            let _ = tx_bg.send(PtyEvent::Exited(id, code, started_at.elapsed()));
         });
 
         Ok(Self {
+            id,
             parser,
             master: pair.master,
             writer,
@@ -169,3 +180,26 @@ impl PtySession {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Regression: kill must not block behind the waiter thread's `wait`.
+    #[cfg(unix)]
+    #[test]
+    fn kill_does_not_block_on_waiter() {
+        let (tx, rx) = mpsc::channel();
+        let mut sess = PtySession::spawn("exec sleep 5", Path::new("."), 24, 80, tx).unwrap();
+        let id = sess.id;
+        let started = Instant::now();
+        sess.kill();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "kill blocked behind wait"
+        );
+        match rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(PtyEvent::Exited(seen, _, _)) => assert_eq!(seen, id),
+            other => panic!("expected exit event for session {id}, got {other:?}"),
+        }
+    }
+}

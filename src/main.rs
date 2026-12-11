@@ -75,7 +75,10 @@ fn run() -> Result<()> {
 
     loop {
         // @@dt@@
-        while let Ok(PtyEvent::Exited(code, elapsed)) = pty_rx.try_recv() {
+        while let Ok(PtyEvent::Exited(id, code, elapsed)) = pty_rx.try_recv() {
+            if pty_sess.as_ref().map(|s| s.id) != Some(id) {
+                continue;
+            }
             ui.status_msg = match code {
                 Some(0) => format!("exited 0 in {:.2}s.", elapsed.as_secs_f32()),
                 Some(c) => format!("exited {}.", c),
