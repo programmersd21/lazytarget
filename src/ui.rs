@@ -71,6 +71,7 @@ pub struct UiState {
     pub theme: Theme,
     pub transparent: bool,
     pub show_help: bool,
+    pub prompt_args: Option<String>,
     pub extra_args: String,
     pub filter_mode: bool,
     pub filter_query: String,
@@ -101,6 +102,7 @@ impl UiState {
             theme,
             transparent,
             show_help: false,
+            prompt_args: None,
             extra_args: String::new(),
             filter_mode: false,
             filter_query: String::new(),
@@ -248,6 +250,12 @@ pub fn render(
 
     if ui.show_help {
         render_help_modal(f, area, ui);
+    } else if let Some(buf) = &ui.prompt_args {
+        let popup = render_args_modal(f, area, ui, buf);
+        f.set_cursor_position(Position::new(
+            popup.x + 3 + buf.chars().count() as u16,
+            popup.y + 1,
+        ));
     } else if ui.filter_mode {
         f.set_cursor_position(Position::new(
             outer[2].x + 2 + ui.filter_query.chars().count() as u16,
@@ -744,18 +752,22 @@ fn render_footer(f: &mut Frame, area: Rect, ui: &UiState) {
     let left = Line::from(vec![
         keycap("enter"),
         lbl("run"),
+        keycap("e"),
+        lbl("edit"),
+        keycap("I"),
+        lbl("tty"),
+        keycap("a"),
+        lbl("args"),
+        keycap("y"),
+        lbl("yank"),
         keycap("x"),
         lbl("kill"),
         keycap("tab"),
         lbl("pane"),
-        keycap("1/2"),
-        lbl("tab"),
         keycap("/"),
         lbl("filter"),
         keycap("T"),
         lbl("theme"),
-        keycap("r"),
-        lbl("rescan"),
         keycap("?"),
         lbl("help"),
     ]);
@@ -791,6 +803,10 @@ fn render_help_modal(f: &mut Frame, area: Rect, ui: &UiState) {
         ("j/k, up/down", "move selection or scroll output"),
         ("/", "filter targets"),
         ("enter", "run target in embedded pty"),
+        ("I", "drop into native interactive tty"),
+        ("e", "open $EDITOR at exact target line"),
+        ("a", "set extra args or KEY=VAL env"),
+        ("y", "yank resolved command via osc52"),
         ("x", "send SIGHUP to running target"),
         ("tab", "cycle focus (targets / history / output)"),
         ("1 / 2", "switch inspector tab (recipe / graph)"),
@@ -815,6 +831,28 @@ fn render_help_modal(f: &mut Frame, area: Rect, ui: &UiState) {
     f.render_widget(Paragraph::new(lines).block(block), popup);
 }
 
+
+fn render_args_modal(f: &mut Frame, area: Rect, ui: &UiState, buf: &str) -> Rect {
+    let popup = centered_rect(60, 20, area);
+    f.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .padding(Padding::new(1, 1, 0, 0))
+        .border_style(Style::default().fg(ui.theme.accent))
+        .style(Style::default().bg(ui.theme.bg))
+        .title(Span::styled(
+            " args / KEY=VAL (enter to save, esc to cancel) ",
+            Style::default()
+                .fg(ui.theme.accent)
+                .add_modifier(Modifier::BOLD),
+        ));
+    let p = Paragraph::new(format!("> {}", buf))
+        .style(Style::default().fg(ui.theme.accent))
+        .block(block);
+    f.render_widget(p, popup);
+    popup
+}
 
 fn centered_rect(pct_x: u16, pct_y: u16, r: Rect) -> Rect {
     let vert = Layout::default()

@@ -180,9 +180,114 @@ impl PtySession {
     }
 }
 
+// run in the real foreground tty instead of the embedded pane, for the
+// stuff that genuinely wants a terminal (interactive debuggers and the
+// like). the caller has already torn the tui down before calling this
+// and puts it back afterwards, so we don't touch terminal state here.
+pub fn run_interactive(cmd: &str, cwd: &Path) -> Result<i32> {
+    let status = Command::new("sh")
+        .arg("-c")
+        .arg(cmd)
+        .current_dir(cwd)
+        .status()?;
+    Ok(status.code().unwrap_or(1))
+}
+
+// open $EDITOR +<line> <file> in the foreground tty. we ignore the
+// editor's exit status on purpose: quitting vim with :cq is a perfectly
+// normal way to leave and it's not an error worth reporting. failing to
+// *spawn* the editor is the real error, and that one propagates.
+pub fn open_editor(file: &Path, line: usize) -> Result<()> {
+    let editor = std::env::var("EDITOR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "vi".to_string());
+    let _ = editor_command(&editor, file, line).status()?;
+    Ok(())
+}
+
+// EDITOR is allowed to carry flags ("code --wait" is everywhere), so we
+// split on whitespace and pass the tail through as args. yes, this means
+// an editor path with a space in it breaks. trade-off i'm fine with; the
+// other option was running it through sh -c and i like my shell injection
+// surface exactly where it is.
+fn editor_command(editor: &str, file: &Path, line: usize) -> Command {
+    let mut parts = editor.split_whitespace();
+    let program = parts.next().unwrap_or("vi");
+    let mut cmd = Command::new(program);
+    cmd.args(parts).arg(format!("+{}", line.max(1))).arg(file);
+    cmd
+}
+
+// osc52 so yank works over ssh/tmux where there's no local clipboard to
+// talk to. the base64 is load-bearing, not decoration: it means a command
+// containing raw ESC bytes can't smuggle its own terminal escapes into
+// the sequence we're printing. cheap insurance, keep it that way.
+pub fn yank_osc52(text: &str) -> Result<()> {
+    let encoded = b64_encode(text.as_bytes());
+    let seq = format!("\x1b]52;c;{}\x07", encoded);
+    let mut out = std::io::stdout().lock();
+    out.write_all(seq.as_bytes())?;
+    out.flush()?;
+    Ok(())
+}
+
+// hand-rolled because we only need to encode, never decode, and i don't
+// want a whole base64 crate for six lines. the padding branches are the
+// annoying part and i always mix up which chunk sizes earn an '='. the
+// test covers all three lengths; if you touch this, run it.
+fn b64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn osc52_base64_works() {
+        assert_eq!(b64_encode(b""), "");
+        assert_eq!(b64_encode(b"f"), "Zg==");
+        assert_eq!(b64_encode(b"fo"), "Zm8=");
+        assert_eq!(b64_encode(b"foo"), "Zm9v");
+        assert_eq!(b64_encode(b"cargo test"), "Y2FyZ28gdGVzdA==");
+    }
+
+    #[test]
+    fn editor_command_splits_editor_flags() {
+        let cmd = editor_command("code --wait", Path::new("src/main.rs"), 3);
+        assert_eq!(cmd.get_program(), "code");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["--wait", "+3", "src/main.rs"]);
+    }
+
+    #[test]
+    fn editor_command_defaults_to_vi() {
+        let cmd = editor_command("  ", Path::new("a.rs"), 0);
+        assert_eq!(cmd.get_program(), "vi");
+        let args: Vec<_> = cmd.get_args().collect();
+        assert_eq!(args, ["+1", "a.rs"]);
+    }
 
     // Regression: kill must not block behind the waiter thread's `wait`.
     #[cfg(unix)]

@@ -214,7 +214,31 @@ fn run() -> Result<()> {
                 }
                 continue;
             }
-            // @@prekeys2@@
+            if let Some(mut buf) = ui.prompt_args.take() {
+                match key.code {
+                    KeyCode::Enter => {
+                        ui.extra_args = buf;
+                        ui.status_msg = if ui.extra_args.is_empty() {
+                            "cleared extra args.".to_string()
+                        } else {
+                            format!("args set: {}", ui.extra_args)
+                        };
+                    }
+                    KeyCode::Esc => {}
+                    KeyCode::Backspace => {
+                        buf.pop();
+                        ui.prompt_args = Some(buf);
+                    }
+                    KeyCode::Char(c) => {
+                        buf.push(c);
+                        ui.prompt_args = Some(buf);
+                    }
+                    _ => {
+                        ui.prompt_args = Some(buf);
+                    }
+                }
+                continue;
+            }
             if key.modifiers.contains(KeyModifiers::CONTROL)
                 && key.code == KeyCode::Char('c')
             {
@@ -280,6 +304,66 @@ fn run() -> Result<()> {
                 }
                 KeyCode::Char('1') => ui.inspector_tab = InspectorTab::Recipe,
                 KeyCode::Char('2') => ui.inspector_tab = InspectorTab::Graph,
+                KeyCode::Char('I') => {
+                    if let Some(t) = ui.current_target().cloned() {
+                        let cmd = t.resolved_cmd(&ui.extra_args);
+                        let _ = crossterm::execute!(
+                            std::io::stdout(),
+                            crossterm::event::DisableMouseCapture
+                        );
+                        ratatui::restore();
+                        let result = crate::pty::run_interactive(&cmd, &t.cwd);
+                        terminal = ratatui::init();
+                        let _ = terminal.clear();
+                        let _ = crossterm::execute!(
+                            std::io::stdout(),
+                            crossterm::event::EnableMouseCapture
+                        );
+                        ui.status_msg = match result {
+                            Ok(code) => format!("interactive exited {}.", code),
+                            Err(e) => e.to_string(),
+                        };
+                    }
+                }
+                KeyCode::Char('e') => {
+                    if let Some(t) = ui.current_target().cloned() {
+                        if !t.file.is_file() {
+                            ui.status_msg = "no source file for this target.".to_string();
+                        } else {
+                            let _ = crossterm::execute!(
+                                std::io::stdout(),
+                                crossterm::event::DisableMouseCapture
+                            );
+                            ratatui::restore();
+                            let result = crate::pty::open_editor(&t.file, t.line);
+                            terminal = ratatui::init();
+                            let _ = terminal.clear();
+                            let _ = crossterm::execute!(
+                                std::io::stdout(),
+                                crossterm::event::EnableMouseCapture
+                            );
+                            match result {
+                                Ok(()) => {
+                                    ui.set_targets(scan::discover(&cwd, &cfg));
+                                    ui.status_msg = "rescanned after editor.".to_string();
+                                }
+                                Err(e) => ui.status_msg = e.to_string(),
+                            }
+                        }
+                    }
+                }
+                KeyCode::Char('a') => {
+                    ui.prompt_args = Some(ui.extra_args.clone());
+                }
+                KeyCode::Char('y') => {
+                    if let Some(t) = ui.current_target() {
+                        let cmd = t.resolved_cmd(&ui.extra_args);
+                        match crate::pty::yank_osc52(&cmd) {
+                            Ok(()) => ui.status_msg = format!("yanked: {}", cmd),
+                            Err(e) => ui.status_msg = e.to_string(),
+                        }
+                    }
+                }
                 // @@key_arms@@
                 _ => {}
             }
