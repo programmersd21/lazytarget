@@ -4,6 +4,7 @@ mod scan;
 mod theme;
 mod ui;
 mod pty;
+mod watch;
 // @@mods2@@
 
 use crate::config::Config;
@@ -13,6 +14,8 @@ use crate::pty::{PtyEvent, PtySession};
 use crate::ui::{Focus, InspectorTab};
 use ratatui::layout::Rect;
 use std::sync::{Arc, Mutex, mpsc};
+use crate::watch::WatchHandle;
+use std::path::PathBuf;
 // @@imports@@
 use crossterm::{
     event::{
@@ -75,7 +78,9 @@ fn run() -> Result<()> {
     let mut pty_sess: Option<PtySession> = None;
     let mut last_parser: Option<Arc<Mutex<vt100::Parser>>> = None;
     let mut output_rect = Rect::new(0, 0, 80, 24);
-    // @@state2@@
+    let (watch_tx, watch_rx) = mpsc::channel::<PathBuf>();
+    let mut watch_handle: Option<WatchHandle> = None;
+    // @@state3@@
 
     loop {
         // @@dt@@
@@ -99,7 +104,18 @@ fn run() -> Result<()> {
             pty_sess = None;
         }
         // @@matugen_drain@@
-        // @@watch_drain@@
+        while let Ok(changed) = watch_rx.try_recv() {
+            if ui.watching && pty_sess.is_none() {
+                spawn_selected(
+                    &mut ui,
+                    &mut pty_sess,
+                    &mut last_parser,
+                    output_rect,
+                    &pty_tx,
+                );
+                ui.status_msg = format!("watch triggered by {}", changed.display());
+            }
+        }
         terminal.draw(|f| {
             output_rect = ui::render(f, &mut ui, pty_sess.as_ref(), last_parser.as_ref());
         })?;
@@ -364,6 +380,22 @@ fn run() -> Result<()> {
                         }
                     }
                 }
+                KeyCode::Char('w') => {
+                    if ui.watching {
+                        ui.watching = false;
+                        watch_handle = None;
+                        ui.status_msg = "watch off.".to_string();
+                    } else {
+                        match WatchHandle::start(&cwd, watch_tx.clone()) {
+                            Ok(h) => {
+                                watch_handle = Some(h);
+                                ui.watching = true;
+                                ui.status_msg = "watch on.".to_string();
+                            }
+                            Err(e) => ui.status_msg = e.to_string(),
+                        }
+                    }
+                }
                 // @@key_arms@@
                 _ => {}
             }
@@ -371,6 +403,7 @@ fn run() -> Result<()> {
             _ => {}
         }
     }
+    drop(watch_handle);
     if let Some(mut sess) = pty_sess {
         sess.kill();
     }

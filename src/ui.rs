@@ -76,6 +76,7 @@ pub struct UiState {
     pub filter_mode: bool,
     pub filter_query: String,
     pub status_msg: String,
+    pub watching: bool,
     pub active_name: Option<String>,
     pub rects: LayoutRects,
     pub last_click: Option<(Instant, usize)>,
@@ -107,6 +108,7 @@ impl UiState {
             filter_mode: false,
             filter_query: String::new(),
             status_msg: String::from("ready"),
+            watching: false,
             active_name: None,
             rects: LayoutRects::default(),
             last_click: None,
@@ -305,6 +307,8 @@ fn render_header(f: &mut Frame, area: Rect, ui: &UiState, pty: Option<&PtySessio
                 .fg(ui.theme.warn)
                 .add_modifier(Modifier::BOLD),
         )
+    } else if ui.watching {
+        Span::styled("watching", Style::default().fg(ui.theme.warn))
     } else {
         Span::styled("idle", Style::default().fg(ui.theme.muted))
     };
@@ -756,16 +760,12 @@ fn render_footer(f: &mut Frame, area: Rect, ui: &UiState) {
         lbl("edit"),
         keycap("I"),
         lbl("tty"),
-        keycap("a"),
-        lbl("args"),
-        keycap("y"),
-        lbl("yank"),
-        keycap("x"),
-        lbl("kill"),
-        keycap("tab"),
-        lbl("pane"),
+        keycap("w"),
+        lbl("watch"),
         keycap("/"),
         lbl("filter"),
+        keycap("tab"),
+        lbl("pane"),
         keycap("T"),
         lbl("theme"),
         keycap("?"),
@@ -807,6 +807,7 @@ fn render_help_modal(f: &mut Frame, area: Rect, ui: &UiState) {
         ("e", "open $EDITOR at exact target line"),
         ("a", "set extra args or KEY=VAL env"),
         ("y", "yank resolved command via osc52"),
+        ("w", "toggle gitignore-aware watch mode"),
         ("x", "send SIGHUP to running target"),
         ("tab", "cycle focus (targets / history / output)"),
         ("1 / 2", "switch inspector tab (recipe / graph)"),
