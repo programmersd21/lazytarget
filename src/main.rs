@@ -80,10 +80,14 @@ fn run() -> Result<()> {
     let mut output_rect = Rect::new(0, 0, 80, 24);
     let (watch_tx, watch_rx) = mpsc::channel::<PathBuf>();
     let mut watch_handle: Option<WatchHandle> = None;
-    // @@state3@@
+    let (matugen_tx, matugen_rx) = mpsc::channel::<()>();
+    let _matugen_watch = WatchHandle::start_matugen(matugen_tx);
+    let mut last_tick = std::time::Instant::now();
 
     loop {
-        // @@dt@@
+        let now = std::time::Instant::now();
+        let dt = now.duration_since(last_tick);
+        last_tick = now;
         while let Ok(PtyEvent::Exited(id, code, elapsed)) = pty_rx.try_recv() {
             if pty_sess.as_ref().map(|s| s.id) != Some(id) {
                 continue;
@@ -103,7 +107,13 @@ fn run() -> Result<()> {
             };
             pty_sess = None;
         }
-        // @@matugen_drain@@
+        while let Ok(()) = matugen_rx.try_recv() {
+            if ui.theme.name == "matugen" {
+                ui.theme = crate::theme::Theme::by_name("matugen", ui.transparent);
+                ui.status_msg = "reloaded matugen colors.".to_string();
+                ui.trigger_fade();
+            }
+        }
         while let Ok(changed) = watch_rx.try_recv() {
             if ui.watching && pty_sess.is_none() {
                 spawn_selected(
@@ -117,7 +127,8 @@ fn run() -> Result<()> {
             }
         }
         terminal.draw(|f| {
-            output_rect = ui::render(f, &mut ui, pty_sess.as_ref(), last_parser.as_ref());
+            output_rect =
+                ui::render(f, &mut ui, pty_sess.as_ref(), last_parser.as_ref(), dt);
         })?;
         if !event::poll(Duration::from_millis(33))? {
             continue;
@@ -275,6 +286,7 @@ fn run() -> Result<()> {
                 KeyCode::Char('T') => {
                     ui.theme = ui.theme.next(ui.transparent);
                     ui.status_msg = format!("theme: {}", ui.theme.name);
+                    ui.trigger_fade();
                 }
                 KeyCode::Char('?') => ui.show_help = true,
                 KeyCode::Char('/') => ui.filter_mode = true,
@@ -302,6 +314,7 @@ fn run() -> Result<()> {
                         Focus::History => Focus::Output,
                         Focus::Output => Focus::Targets,
                     };
+                                    ui.trigger_fade();
                 }
                 KeyCode::Enter => {
                     spawn_selected(
@@ -442,6 +455,7 @@ fn spawn_selected(
             *last_parser = Some(Arc::clone(&sess.parser));
             *pty_sess = Some(sess);
             ui.status_msg = format!("running: {}", cmd);
+            ui.trigger_fade();
         }
         Err(e) => {
             ui.active_name = None;

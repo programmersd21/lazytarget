@@ -1,4 +1,5 @@
 use crate::err::{Err, Result};
+use crate::theme::matugen_paths;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
@@ -56,6 +57,29 @@ impl WatchHandle {
         Ok(Self { _watcher: watcher })
     }
 
+    // watch the *directory*, not the file: matugen writes via temp-file
+    // + rename, and a watch on the old inode goes deaf after the first
+    // wallpaper change. non-recursive because colors.json sits right
+    // there and we don't need to be in matugen's whole cache business.
+    //
+    // returns None when matugen hasn't produced a file yet. main just
+    // lives with that; polling around waiting for it to appear felt
+    // like more machinery than this feature earns.
+    pub fn start_matugen(tx: mpsc::Sender<()>) -> Option<Self> {
+        let target = matugen_paths().into_iter().find(|p| p.is_file())?;
+        let dir = target.parent()?.to_path_buf();
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+            let Ok(ev) = res else {
+                return;
+            };
+            if ev.paths.iter().any(|p| p.ends_with("colors.json")) {
+                let _ = tx.send(());
+            }
+        })
+        .ok()?;
+        watcher.watch(&dir, RecursiveMode::NonRecursive).ok()?;
+        Some(Self { _watcher: watcher })
+    }
 }
 
 // only the root .gitignore, deliberately. walking every nested

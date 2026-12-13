@@ -1,6 +1,6 @@
+use crate::pty::PtySession;
 use crate::scan::{Provider, Target};
 use crate::theme::Theme;
-use crate::pty::PtySession;
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -15,6 +15,7 @@ use ratatui::{
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tachyonfx::{Effect, EffectRenderer, Interpolation, fx};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
@@ -36,7 +37,6 @@ pub struct HistoryEntry {
     pub elapsed: Duration,
 }
 
-
 // these rects are written during render and read back by the mouse
 // handler on the next frame. that's the entire synchronization story
 // and it works because rendering and input both happen on this one
@@ -54,12 +54,13 @@ pub struct LayoutRects {
     pub output_inner: Rect,
 }
 
-
 pub struct UiState {
     pub root_dir: PathBuf,
     pub all_targets: Vec<Target>,
-    // indices into all_targets, not clones: filtering runs on every
-    // keystroke and set_targets swaps the vec wholesale.
+    // indices into all_targets, not clones of the targets. filtering
+    // runs on every keystroke; copying structs around for that would
+    // be wasteful, and indices let set_targets swap the vec wholesale
+    // and just re-derive this list.
     pub filtered: Vec<usize>,
     pub selected: usize,
     pub list_state: ListState,
@@ -78,6 +79,7 @@ pub struct UiState {
     pub status_msg: String,
     pub watching: bool,
     pub active_name: Option<String>,
+    pub fade_fx: Option<Effect>,
     pub rects: LayoutRects,
     pub last_click: Option<(Instant, usize)>,
 }
@@ -110,6 +112,7 @@ impl UiState {
             status_msg: String::from("ready"),
             watching: false,
             active_name: None,
+            fade_fx: None,
             rects: LayoutRects::default(),
             last_click: None,
         }
@@ -121,7 +124,8 @@ impl UiState {
     }
 
     // plain substring match, deliberately. yes the help used to say
-    // "fuzzy" and no, it never was fuzzy.
+    // "fuzzy" and no, it never was fuzzy. renaming the help was easier
+    // than writing a fuzzy matcher nobody asked for.
     pub fn apply_filter(&mut self) {
         let q = self.filter_query.trim().to_lowercase();
         if q.is_empty() {
@@ -139,6 +143,9 @@ impl UiState {
                 .map(|(i, _)| i)
                 .collect();
         }
+        // selection resets on every apply. slightly annoying if you
+        // backspace one char and lose your row, but keeping an index
+        // into a list that just shrank is how you get panics.
         self.selected = 0;
         self.list_state.select(if self.filtered.is_empty() {
             None
@@ -152,8 +159,8 @@ impl UiState {
         self.all_targets.get(idx)
     }
 
-    // clamp, don't wrap. holding j at the bottom and teleporting to
-    // the top is just rude.
+    // clamp, don't wrap. wrapping feels clever in file managers; here,
+    // holding j at the bottom and teleporting to the top is just rude.
     pub fn move_sel(&mut self, delta: isize) {
         if self.filtered.is_empty() {
             return;
@@ -187,13 +194,25 @@ impl UiState {
             self.history_state.select(Some(row));
         }
     }
+
+    pub fn trigger_fade(&mut self) {
+        self.fade_fx = Some(fx::fade_from_fg(
+            self.theme.surface,
+            (120, Interpolation::QuadOut),
+        ));
+    }
 }
 
+// render mutates ui all over the place (rects, list offsets, the fade
+// effect) because ratatui's stateful widgets demand &mut. it's not
+// pure and i won't pretend it is, but threading immutable copies
+// through this would be a worse kind of ugly.
 pub fn render(
     f: &mut Frame,
     ui: &mut UiState,
     pty: Option<&PtySession>,
     last_parser: Option<&Arc<Mutex<vt100::Parser>>>,
+    dt: Duration,
 ) -> Rect {
     let area = f.area();
     let root_bg = Block::default().style(Style::default().bg(ui.theme.bg).fg(ui.theme.fg));
@@ -250,6 +269,17 @@ pub fn render(
 
     render_footer(f, outer[2], ui);
 
+    if let Some(effect) = ui.fade_fx.as_mut() {
+        f.render_effect(effect, cols[2], dt);
+        if effect.done() {
+            ui.fade_fx = None;
+        }
+    }
+
+    // cursor priority, in order: help (none), args prompt, filter box,
+    // then the child's own cursor when output is focused. the else-if
+    // chain *is* the priority list. reorder it and the visible cursor
+    // jumps to whichever text field lost the argument.
     if ui.show_help {
         render_help_modal(f, area, ui);
     } else if let Some(buf) = &ui.prompt_args {
@@ -337,6 +367,7 @@ fn render_header(f: &mut Frame, area: Rect, ui: &UiState, pty: Option<&PtySessio
         cols[1],
     );
 }
+
 fn render_targets(f: &mut Frame, area: Rect, ui: &mut UiState) {
     let focused = ui.focus == Focus::Targets;
     let block = Block::default()
@@ -783,7 +814,6 @@ fn render_footer(f: &mut Frame, area: Rect, ui: &UiState) {
     );
 }
 
-
 fn render_help_modal(f: &mut Frame, area: Rect, ui: &UiState) {
     let popup = centered_rect(64, 72, area);
     f.render_widget(Clear, popup);
@@ -831,7 +861,6 @@ fn render_help_modal(f: &mut Frame, area: Rect, ui: &UiState) {
         .collect();
     f.render_widget(Paragraph::new(lines).block(block), popup);
 }
-
 
 fn render_args_modal(f: &mut Frame, area: Rect, ui: &UiState, buf: &str) -> Rect {
     let popup = centered_rect(60, 20, area);
