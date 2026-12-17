@@ -32,6 +32,35 @@ pub struct PtySession {
     pub started_at: Instant,
 }
 
+// the shell a target string runs through. unix gets sh -c. windows has
+// no sh on a stock install (Git Bash is not guaranteed), so it gets
+// %ComSpec% /C instead. LAZYTARGET_SHELL overrides either way, but it is
+// treated as sh-compatible (program, -c, cmd): point it at Git Bash if
+// you want, not at PowerShell, whose flags differ.
+// env overrides from the args prompt never reach this string; callers
+// pass them through CommandBuilder::env, which works on both platforms
+// (a hoisted "FOO=bar cmd" prefix would just be a syntax error in cmd).
+fn shell_argv(cmd: &str) -> (String, Vec<String>) {
+    if let Ok(shell) = std::env::var("LAZYTARGET_SHELL") {
+        let shell = shell.trim();
+        if !shell.is_empty() {
+            return (shell.to_string(), vec!["-c".to_string(), cmd.to_string()]);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let comspec = std::env::var("ComSpec")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "cmd".to_string());
+        (comspec, vec!["/C".to_string(), cmd.to_string()])
+    }
+    #[cfg(not(windows))]
+    {
+        ("sh".to_string(), vec!["-c".to_string(), cmd.to_string()])
+    }
+}
+
 impl PtySession {
     pub fn spawn(
         cmd: &str,
@@ -39,6 +68,7 @@ impl PtySession {
         rows: u16,
         cols: u16,
         tx: mpsc::Sender<PtyEvent>,
+        envs: &[(String, String)],
     ) -> Result<Self> {
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -50,14 +80,19 @@ impl PtySession {
             })
             .map_err(|e| Err::Pty(e.to_string()))?;
 
-        // everything goes through `sh -c` on purpose. targets are already
-        // shell strings ("make x", "FOO=1 cargo run", whatever someone
-        // put in their custom commands) and splitting them ourselves
-        // would break quoting in ways that are miserable to debug. the
-        // user pointed this at their own repo; we're a runner, not a sandbox.
-        let mut command = CommandBuilder::new("sh");
-        command.arg("-c");
-        command.arg(cmd);
+        // everything goes through the platform shell on purpose. targets
+        // are already shell strings ("make x", whatever someone put in
+        // their custom commands) and splitting them ourselves would break
+        // quoting in ways that are miserable to debug. the user pointed
+        // this at their own repo; we're a runner, not a sandbox.
+        let (program, argv) = shell_argv(cmd);
+        let mut command = CommandBuilder::new(program);
+        for arg in &argv {
+            command.arg(arg);
+        }
+        for (key, value) in envs {
+            command.env(key, value);
+        }
         command.cwd(cwd);
 
         let child = pair
@@ -184,12 +219,14 @@ impl PtySession {
 // stuff that genuinely wants a terminal (interactive debuggers and the
 // like). the caller has already torn the tui down before calling this
 // and puts it back afterwards, so we don't touch terminal state here.
-pub fn run_interactive(cmd: &str, cwd: &Path) -> Result<i32> {
-    let status = Command::new("sh")
-        .arg("-c")
-        .arg(cmd)
-        .current_dir(cwd)
-        .status()?;
+pub fn run_interactive(cmd: &str, cwd: &Path, envs: &[(String, String)]) -> Result<i32> {
+    let (program, argv) = shell_argv(cmd);
+    let mut command = Command::new(program);
+    command.args(&argv).current_dir(cwd);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    let status = command.status()?;
     Ok(status.code().unwrap_or(1))
 }
 
@@ -289,12 +326,28 @@ mod tests {
         assert_eq!(args, ["+1", "a.rs"]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn shell_argv_is_sh_c_on_unix() {
+        let (program, argv) = shell_argv("make x");
+        assert_eq!(program, "sh");
+        assert_eq!(argv, ["-c", "make x"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shell_argv_is_comspec_c_on_windows() {
+        let (program, argv) = shell_argv("make x");
+        assert!(program.to_lowercase().ends_with("cmd.exe") || program == "cmd");
+        assert_eq!(argv, ["/C", "make x"]);
+    }
+
     // Regression: kill must not block behind the waiter thread's `wait`.
     #[cfg(unix)]
     #[test]
     fn kill_does_not_block_on_waiter() {
         let (tx, rx) = mpsc::channel();
-        let mut sess = PtySession::spawn("exec sleep 5", Path::new("."), 24, 80, tx).unwrap();
+        let mut sess = PtySession::spawn("exec sleep 5", Path::new("."), 24, 80, tx, &[]).unwrap();
         let id = sess.id;
         let started = Instant::now();
         sess.kill();

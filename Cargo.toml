@@ -1,6 +1,6 @@
 [package]
 name = "lazytarget"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "a minimal tui for running targets without remembering flags"
 license = "MIT"

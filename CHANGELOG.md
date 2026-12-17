@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-17
+
+### Fixed
+
+- Native Windows execution: targets now run through `%ComSpec%` (`cmd`)
+  instead of assuming `sh` exists on a stock Windows install.
+  `LAZYTARGET_SHELL` can still point at a sh-compatible shell, and env
+  overrides from the args prompt are passed to the process natively.
+- Extra args are tokenized like a shell instead of `split_whitespace`,
+  so quoted values with spaces work, including env assignments like
+  `FOO="a b"`. Arguments are re-quoted when the command is rendered
+  and when it runs.
+- Watch mode now watches from the launch directory up to the `.git`
+  root, the same span discovery scans, so editing an ancestor
+  `Makefile` from a nested package triggers a rerun.
+
+### Changed
+
+- Code split into smaller modules: one parser file per target format
+  under `src/scan/`, rendering separated from UI state, and mouse/key
+  handling extracted to `src/input.rs`. No behavior change.
+- Hand-written parser limits are now pinned down by tests and listed
+  in the README (make pattern and multi-target rules, taskfile
+  same-line deps and included files, virtual cargo workspaces, and
+  similar cases that discovery deliberately skips).
+
 ## [0.1.0] - 2026-12-15
 
 ### Added

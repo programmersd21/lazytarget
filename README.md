@@ -40,6 +40,8 @@ cd lazytarget
 cargo install --path .
 ```
 
+on windows, targets run through `%ComSpec%` (cmd.exe) since a stock windows install has no `sh`. set `LAZYTARGET_SHELL` to a sh-compatible shell (like Git Bash) if you would rather use one. env overrides from the args prompt (`a`) are passed to the process directly, so `KEY=VAL` works on windows too, quotes and spaces included.
+
 ## keybindings & mouse
 
 | key / action | what it does |
@@ -75,6 +77,18 @@ cmd = "cargo clean"
 ```
 
 `matugen` (`~/.cache/matugen/colors.json`) hot-reloads automatically when your wallpaper changes.
+
+## parser limitations
+
+the make, just and taskfile parsers are deliberately small: they read target names out of the file instead of asking the tool itself (letting make parse your makefile would run its `$(shell ...)` calls, which is a lot of trust for a list view). the trade-off is that parts of each format are invisible:
+
+- make: single-target rules only. pattern rules, multi-target rules (`a b: deps`) and variables are skipped
+- just: recipes starting with `_` are hidden, which is just's private convention. attributes like `[private]` are not understood, so a non-underscore recipe under `[private]` still shows up
+- taskfile: only `tasks:` keys at two-space indent ending in `:`. same-line deps (`build: [setup]`) and included taskfiles are not picked up, and quoted keys keep their quotes in the display name
+- cargo: a virtual workspace root gets no invented check/test/build rows, only bins, aliases and xtask
+- package.json: script values that are not strings are skipped
+
+watch mode (`w`) watches from the launch directory up to the `.git` root, the same span discovery scans, so editing a root Makefile from a nested package still triggers a rerun. with no `.git` anywhere it just watches the launch directory.
 
 ---
 
