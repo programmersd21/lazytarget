@@ -6,11 +6,7 @@
 
 **a minimal tui for running make, just, cargo, package.json and taskfile targets without remembering flags.**
 
-[![CI passing](https://img.shields.io/badge/CI-passing-b8bb26?style=for-the-badge&logo=github&logoColor=282828)](https://github.com/programmersd21/lazytarget/actions/workflows/ci.yml)
-[![release](https://img.shields.io/github/v/release/programmersd21/lazytarget?style=for-the-badge&logo=github&logoColor=ebdbb2&color=83a598)](https://github.com/programmersd21/lazytarget/releases)
-[![license MIT](https://img.shields.io/badge/license-MIT-fe8019?style=for-the-badge)](LICENSE)
-![rust 2024 edition](https://img.shields.io/badge/rust-2024-fb4934?style=for-the-badge&logo=rust&logoColor=ebdbb2)
-![linux, macos and windows](https://img.shields.io/badge/platforms-linux%20%7C%20macos%20%7C%20windows-d3869b?style=for-the-badge)
+[![CI passing](https://img.shields.io/badge/CI-passing-b8bb26?style=for-the-badge&logo=github&logoColor=282828)](https://github.com/programmersd21/lazytarget/actions/workflows/ci.yml) [![release](https://img.shields.io/github/v/release/programmersd21/lazytarget?style=for-the-badge&logo=github&logoColor=ebdbb2&color=83a598)](https://github.com/programmersd21/lazytarget/releases) [![license MIT](https://img.shields.io/badge/license-MIT-fe8019?style=for-the-badge)](LICENSE) ![rust 2024 edition](https://img.shields.io/badge/rust-2024-fb4934?style=for-the-badge&logo=rust&logoColor=ebdbb2) ![linux, macos and windows](https://img.shields.io/badge/platforms-linux%20%7C%20macos%20%7C%20windows-d3869b?style=for-the-badge)
 
 [Why](#why) · [Install](#install) · [Keybindings](#keybindings--mouse) · [Themes & config](#themes--config) · [Contributing](CONTRIBUTING.md)
 
@@ -20,13 +16,13 @@
   <img src="assets/demo.gif" width="720" alt="lazytarget in action: browsing targets, filtering the list, and running one in the embedded terminal">
 </p>
 
-<h2 align="center">why</h2>
+## why
 
 - unifies `Makefile`, `justfile`, `package.json` (`bun`/`pnpm`/`yarn`/`npm`), `Cargo.toml` (`bins`, `.cargo/config.toml` aliases, `xtask`), and `Taskfile.yml` in one place.
 - walks up from `./` toward the `.git` root (to the filesystem root when there is none) so monorepo root recipes sit right next to nested package targets, each running in its own `cwd`.
 - zero setup, zero async runtime bloat, transparent terminal background by default.
 
-<h2 align="center">install</h2>
+## install
 
 ```sh
 cargo install lazytarget
@@ -46,7 +42,7 @@ cd lazytarget
 cargo install --path .
 ```
 
-<h2 align="center">keybindings &amp; mouse</h2>
+## keybindings & mouse
 
 | key / action | what it does |
 | --- | --- |
@@ -67,7 +63,7 @@ cargo install --path .
 | `q` | quit |
 | `click` / `double-click` / `wheel` | focus pane, select/run target, scroll list or pty |
 
-<h2 align="center">themes &amp; config</h2>
+## themes & config
 
 optional `~/.config/lazytarget/config.toml`:
 
@@ -84,6 +80,4 @@ cmd = "cargo clean"
 
 ---
 
-<p align="center">
-  <a href="CONTRIBUTING.md">contributing</a> · <a href="CHANGELOG.md">changelog</a> · <a href="https://github.com/programmersd21/lazytarget/discussions">discussions</a> · <a href="LICENSE">MIT license</a>
-</p>
+[contributing](CONTRIBUTING.md) · [changelog](CHANGELOG.md) · [discussions](https://github.com/programmersd21/lazytarget/discussions) · [MIT license](LICENSE)
