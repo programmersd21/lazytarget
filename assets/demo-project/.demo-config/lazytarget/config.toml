@@ -1,0 +1,5 @@
+theme = "gruvbox-dark"
+
+[[commands]]
+name = "party"
+cmd = "echo party from custom config"

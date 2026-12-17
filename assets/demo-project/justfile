@@ -1,0 +1,6 @@
+hello:
+    @echo hello from just
+
+slow:
+    @echo counting from just
+    @for i in 1 2 3 4 5; do echo step $i; sleep 1; done

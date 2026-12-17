@@ -1,0 +1,8 @@
+version: '3'
+tasks:
+  hello:
+    cmds:
+      - echo hello from task
+  party:
+    cmds:
+      - echo party from task

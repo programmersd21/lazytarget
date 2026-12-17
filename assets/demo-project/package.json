@@ -1,0 +1,8 @@
+{
+  "name": "lazytarget-demo-fixture",
+  "private": true,
+  "scripts": {
+    "hello": "echo hello from npm",
+    "party": "echo party from npm"
+  }
+}
