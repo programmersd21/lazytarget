@@ -3,6 +3,7 @@ name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -10,6 +11,9 @@ permissions:
 jobs:
   build:
     strategy:
+      # one platform failing (or a runner getting cancelled) should not
+      # take the other four down with it
+      fail-fast: false
       matrix:
         include:
           - target: x86_64-unknown-linux-musl
@@ -28,17 +32,24 @@ jobs:
             os: windows-latest
             use_cross: false
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2 # node24 since v2.9.0
+      - uses: Swatinem/rust-cache@v2
+      # prebuilt cross binary; compiling it from source with cargo install
+      # burned several minutes of every musl build for nothing
+      - name: install cross
+        if: matrix.use_cross
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
       - name: build
         shell: bash
         run: |
           if [ "${{ matrix.use_cross }}" = "true" ]; then
-            cargo install cross --locked
             cross build --release --locked --target ${{ matrix.target }}
           else
             cargo build --release --locked --target ${{ matrix.target }}
@@ -58,10 +69,14 @@ jobs:
         with:
           name: release-${{ matrix.target }}
           path: lazytarget-${{ matrix.target }}.*
+          if-no-files-found: error
 
   publish:
     needs: build
+    # manual workflow_dispatch runs from a branch only build, never publish
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -76,3 +91,5 @@ jobs:
       - uses: softprops/action-gh-release@v3
         with:
           files: artifacts/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

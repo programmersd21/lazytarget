@@ -8,18 +8,31 @@ on:
 permissions:
   contents: read
 
+# one run per ref: a newer push cancels the older queued run instead of
+# letting readme-only pushes pile up in the runner queue
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2 # node24 since v2.9.0
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
+      - uses: Swatinem/rust-cache@v2
+      # fmt and clippy only need one OS; running them on the scarce macos
+      # runners just lengthens the queue for no extra signal
+      - name: fmt and clippy
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
       - run: cargo test --locked
