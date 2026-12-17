@@ -6,15 +6,13 @@
 
 **a minimal tui for running make, just, cargo, package.json and taskfile targets without remembering flags.**
 
-[![CI passing](https://img.shields.io/badge/CI-passing-b8bb26?style=for-the-badge&logo=github&logoColor=282828)](https://github.com/programmersd21/lazytarget/actions/workflows/ci.yml) [![release](https://img.shields.io/github/v/release/programmersd21/lazytarget?style=for-the-badge&logo=github&logoColor=ebdbb2&color=83a598)](https://github.com/programmersd21/lazytarget/releases) [![license MIT](https://img.shields.io/badge/license-MIT-fe8019?style=for-the-badge)](LICENSE) ![rust 2024 edition](https://img.shields.io/badge/rust-2024-fb4934?style=for-the-badge&logo=rust&logoColor=ebdbb2) ![linux, macos and windows](https://img.shields.io/badge/platforms-linux%20%7C%20macos%20%7C%20windows-d3869b?style=for-the-badge)
+[![CI passing](https://img.shields.io/badge/CI-passing-b8bb26?style=for-the-badge&logo=github&logoColor=ebdbb2)](https://github.com/programmersd21/lazytarget/actions/workflows/ci.yml) [![release](https://img.shields.io/github/v/release/programmersd21/lazytarget?style=for-the-badge&logo=github&logoColor=ebdbb2&color=83a598)](https://github.com/programmersd21/lazytarget/releases) [![license MIT](https://img.shields.io/badge/license-MIT-fe8019?style=for-the-badge)](LICENSE) ![rust 2024 edition](https://img.shields.io/badge/rust-2024-fb4934?style=for-the-badge&logo=rust&logoColor=ebdbb2) ![linux, macos and windows](https://img.shields.io/badge/platforms-linux%20%7C%20macos%20%7C%20windows-d3869b?style=for-the-badge)
 
 [Why](#why) · [Install](#install) · [Keybindings](#keybindings--mouse) · [Themes & config](#themes--config) · [Contributing](CONTRIBUTING.md)
 
-</div>
+<img src="assets/demo.gif" width="720" alt="lazytarget in action: browsing targets, filtering the list, and running one in the embedded terminal">
 
-<p align="center">
-  <img src="assets/demo.gif" width="720" alt="lazytarget in action: browsing targets, filtering the list, and running one in the embedded terminal">
-</p>
+</div>
 
 ## why
 
