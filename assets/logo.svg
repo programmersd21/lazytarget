@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="lazytarget logo">
+  <rect x="4" y="4" width="120" height="120" rx="24" fill="#282828" stroke="#504945" stroke-width="4"/>
+  <circle cx="64" cy="56" r="30" fill="none" stroke="#b8bb26" stroke-width="9"/>
+  <circle cx="64" cy="56" r="16" fill="none" stroke="#fabd2f" stroke-width="8"/>
+  <circle cx="64" cy="56" r="6" fill="#fb4934"/>
+  <rect x="28" y="98" width="30" height="8" rx="4" fill="#fabd2f"/>
+  <rect x="64" y="98" width="18" height="8" rx="4" fill="#8ec07c"/>
+  <rect x="88" y="98" width="12" height="8" rx="4" fill="#83a598"/>
+</svg>

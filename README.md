@@ -1,8 +1,16 @@
 # lazytarget
 
-[![CI](https://github.com/programmersd21/lazytarget/actions/workflows/ci.yml/badge.svg)](https://github.com/programmersd21/lazytarget/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/programmersd/lazytarget)](https://github.com/programmersd21/lazytarget/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+<p align="center">
+  <img src="assets/logo.svg" width="120" alt="lazytarget logo">
+</p>
+
+<p align="center">
+  <a href="https://github.com/programmersd21/lazytarget/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-passing-b8bb26?style=for-the-badge&logo=github&logoColor=282828" alt="CI passing"></a>
+  <a href="https://github.com/programmersd21/lazytarget/releases"><img src="https://img.shields.io/github/v/release/programmersd21/lazytarget?style=for-the-badge&logo=github&logoColor=ebdbb2&color=83a598" alt="release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-fe8019?style=for-the-badge" alt="license MIT"></a>
+  <img src="https://img.shields.io/badge/rust-2024-fb4934?style=for-the-badge&logo=rust&logoColor=ebdbb2" alt="rust 2024 edition">
+  <img src="https://img.shields.io/badge/platforms-linux%20%7C%20macos%20%7C%20windows-d3869b?style=for-the-badge" alt="linux, macos and windows">
+</p>
 
 a minimal tui for running targets without remembering flags.
 
